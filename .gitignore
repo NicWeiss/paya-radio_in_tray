@@ -16,4 +16,8 @@ frontend/npm-debug.log*
 frontend/yarn-debug.log*
 frontend/yarn-error.log*
 venv
-__test__.py
+__test__*
+
+# MemPalace per-project files (issue #185)
+mempalace.yaml
+entities.json

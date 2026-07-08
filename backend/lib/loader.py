@@ -156,8 +156,8 @@ class Loader:
 
         try:
             track.download(path_to_file)
-        except Exception:
-            print(f'/ CAN\'T LOAD FILE / {path_to_file}')
+        except Exception as exc:
+            print(f'/ CAN\'T LOAD TRACK FILE / {path_to_file}: {exc}')
             return False
 
         print(f'[TRACK DOWNLOADED] {path_to_file}')
@@ -170,8 +170,8 @@ class Loader:
         url = f'https://{track.__dict__["albums"][0]["cover_uri"][:-3]}/600x600'
         try:
             track.client.request.download(url, path_to_file)
-        except Exception:
-            print(f'/ CAN\'T LOAD FILE / {path_to_file}')
+        except Exception as exc:
+            print(f'/ CAN\'T LOAD COVER FILE / {path_to_file}: {exc}')
             return False
 
         print(f'[COVER DOWNLOADED] {path_to_file}')
@@ -187,8 +187,8 @@ class Loader:
 
         try:
             track.client.request.download(url, path_to_file)
-        except Exception:
-            print(f'/ CAN\'T LOAD FILE / {path_to_file}')
+        except Exception as exc:
+            print(f'/ CAN\'T LOAD HISTORY COVER FILE / {path_to_file}: {exc}')
             return False
 
         print(f'[COVER FOR HISTORY DOWNLOADED] {path_to_file}')

@@ -6,6 +6,7 @@ import vlc
 from backend.lib.helpers import clear_lock, is_locked, set_lock
 from backend.lib.loader import Loader
 from backend.lib.notify import Notify
+from backend.lib.ai_detector import detect_ai_music
 
 
 class Player():
@@ -84,6 +85,8 @@ class Player():
 
         print(f'[Playing] {artist_name}: {track_title}')
         Notify().about_track(self.track, self.get_cover_path())
+        if detect_ai_music(self.current_track_file, track_title):
+            Notify().about_ai(self.track)
 
         if cold_boot:
             return

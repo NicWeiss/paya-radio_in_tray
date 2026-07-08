@@ -15,3 +15,4 @@ PyQt5==5.15.10
 PyQt5-Qt5==5.15.14
 PyQt5-sip==12.13.0
 eyed3==0.9.8
+librosa==0.11.0

@@ -36,3 +36,12 @@ class Notify:
         notification.message = message
         notification.icon = cover
         notification.send()
+
+    def about_ai(self, track):
+        cover = f"{os.path.dirname(__file__)}/../assets/ai.png"
+        title = "Высокая вероятность ИИ генерации !"
+        track_info = ""
+        if track:
+            track_info = track['title'] + "\n" + ", ".join([artist['name'] for artist in track['artists']])
+
+        self._notify(title, track_info, cover)
