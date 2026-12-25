@@ -9,7 +9,7 @@ from backend.lib.helpers import check_auth
 from backend.lib.radio import Radio
 from backend.lib.router import url
 from backend.lib.tray_menu import TrayMenu
-from backend.lib.lastfm import LastFM
+from backend.lib.lastfm import Scrobblers
 from backend.player import Player
 
 
@@ -17,7 +17,7 @@ class Controller():
 
     def __init__(self, config):
         self.config = config
-        self.lastfm = LastFM(config)
+        self.lastfm = Scrobblers(config)
         self.auth = Auth(config)
         self.client = self.auth.auth_with_token()
 

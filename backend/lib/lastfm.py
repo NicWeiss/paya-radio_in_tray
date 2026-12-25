@@ -1,25 +1,39 @@
+import threading
 import time
 from hashlib import md5
 
 import requests
 
+LASTFM_URL = "https://ws.audioscrobbler.com/2.0/?format=json"
+
+# open-fm does not check the signature, any keys fit
+OPENFM_KEY = "open-fm"
+
+REQUEST_TIMEOUT = 15
+
 
 class LastFM:
-    def __init__(self, config):
-        self.config = config.get("lastfm") or {}
-        # any last.fm compatible service, e.g. https://fm.nic-weiss.tech/2.0/?format=json
-        self.lastfm_url = self.config.get("url") or "https://ws.audioscrobbler.com/2.0/?format=json"
-        self.ap_k = self.config.get("api_key") or ""
-        self.ap_s = self.config.get("api_secret") or ""
+    """A scrobbler of a last.fm compatible service (last.fm itself, open-fm...)"""
+
+    def __init__(self, config, name="LastFM", default_url=LASTFM_URL, default_key=""):
+        self.config = config or {}
+        self.name = name
+        self.lastfm_url = self.config.get("url") or default_url
+        self.ap_k = self.config.get("api_key") or default_key
+        self.ap_s = self.config.get("api_secret") or default_key
         self.session_key = ""
 
         # without the keys or the user the scrobbling is turned off
-        self.enabled = bool(self.ap_k and self.ap_s and self.config.get("user"))
+        self.enabled = bool(self.lastfm_url and self.ap_k and self.ap_s and self.config.get("user") and self.config.get("password"))
         if not self.enabled:
-            print("[LastFM] Disabled: set lastfm.user, password, api_key and api_secret in config.yaml")
+            print(f"[{self.name}] Disabled: not configured in config.yaml")
             return
 
         self.get_session()
+
+    @property
+    def is_lastfm(self):
+        return "ws.audioscrobbler.com" in self.lastfm_url
 
     def sign(self, data):
         data["api_key"] = self.ap_k
@@ -34,7 +48,7 @@ class LastFM:
         return data
 
     def request(self, data):
-        return requests.post(self.lastfm_url, data=self.sign(data))
+        return requests.post(self.lastfm_url, data=self.sign(data), timeout=REQUEST_TIMEOUT)
 
     def get_session(self):
         data = {
@@ -43,16 +57,20 @@ class LastFM:
             "username": self.config.get("user"),
         }
 
-        response = self.request(data=data)
+        try:
+            response = self.request(data=data)
+        except requests.RequestException as exc:
+            print(f"[{self.name}] Auth is failed: {exc}")
+            return
 
         if response.status_code == 200:
             response_json = response.json()
             session = response_json.get("session", {})
             self.session_key = session.get("key", "")
 
-            print(f"[LastFM] Auth is success")
+            print(f"[{self.name}] Auth is success")
         else:
-            print(f"[LastFM] Auth is failed {response.text}")
+            print(f"[{self.name}] Auth is failed {response.text}")
 
     @staticmethod
     def _field(item, name):
@@ -85,43 +103,69 @@ class LastFM:
             data["duration"] = str(int(duration_ms) // 1000)
 
         # albumArt is an extension of open-fm, last.fm itself does not know it
-        if "ws.audioscrobbler.com" not in self.lastfm_url:
+        if not self.is_lastfm:
             cover = self._cover_url(track)
             if cover:
                 data["albumArt"] = cover
 
         return data
 
-    def scrobble_track(self, track, is_retry: bool = False):
-        if not self.enabled:
-            return
+    def _send(self, track, method, done_message, fail_message):
+        """Sends the track; on a failure the session is renewed and the request repeated once."""
+        for is_retry in (False, True):
+            try:
+                response = self.request(data=self._build_data_by_track(track, method))
+            except requests.RequestException as exc:
+                print(f"[{self.name}] {fail_message}: {exc}")
+                return
 
-        response = self.request(data=self._build_data_by_track(track, "track.scrobble"))
+            if response.status_code == 200:
+                print(f"[{self.name}] Track '{track['title']}' {done_message}")
+                return
 
-        if response.status_code != 200 and not is_retry:
+            if is_retry:
+                print(f"[{self.name}] {fail_message}: {response.text}")
+                return
+
             self.get_session()
-            self.scrobble_track(track, is_retry=True)
-            return
 
-        if response.status_code != 200 and is_retry:
-            print(f"[LastFM] Failed to scrobble track: {response.text}")
-            return
+    def scrobble_track(self, track):
+        if self.enabled:
+            self._send(track, "track.scrobble", "is scrobbled", "Failed to scrobble track")
 
-        print(f"[LastFM] Track '{track['title']}' is scrobbled")
+    def notify_about_playing_track(self, track):
+        if self.enabled:
+            self._send(track, "track.updateNowPlaying", "is playing", "Failed to set playing track")
 
-    def notify_about_playing_track(self, track, is_retry: bool = False):
-        if not self.enabled:
-            return
 
-        response = self.request(data=self._build_data_by_track(track, "track.updateNowPlaying"))
+class Scrobblers:
+    """Sends the plays to all configured services at once: last.fm and open-fm
+    work independently, a failure of one does not touch the other."""
 
-        if response.status_code != 200 and not is_retry:
-            self.get_session()
-            self.notify_about_playing_track(track, is_retry=True)
-            return
+    def __init__(self, config):
+        lastfm = dict(config.get("lastfm") or {})
+        openfm = dict(config.get("openfm") or {})
 
-        if response.status_code != 200 and is_retry:
-            print(f"[LastFM] Failed to set playing track: {response.text}")
-            return
+        # the old config: open-fm was set by lastfm.url
+        if lastfm.get("url") and "ws.audioscrobbler.com" not in lastfm["url"] and not openfm:
+            openfm, lastfm = lastfm, {}
 
-        print(f"[LastFM] Track '{track['title']}' is playing")
+        self.items = [
+            LastFM(lastfm, name="LastFM"),
+            LastFM(openfm, name="OpenFM", default_url="", default_key=OPENFM_KEY),
+        ]
+
+    @property
+    def enabled(self):
+        return [item for item in self.items if item.enabled]
+
+    def _each(self, method, track):
+        # every service in its own thread: a slow server does not hold the player
+        for item in self.enabled:
+            threading.Thread(name=f'{item.name} {method}', target=getattr(item, method), args=[track], daemon=True).start()
+
+    def notify_about_playing_track(self, track):
+        self._each("notify_about_playing_track", track)
+
+    def scrobble_track(self, track):
+        self._each("scrobble_track", track)

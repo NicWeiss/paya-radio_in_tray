@@ -13,9 +13,15 @@ backend:
     port: 1234
     user: ""
     password: ""
+# last.fm itself (leave the password empty to turn it off)
 lastfm:
-  user: "qwe"
-  password: "tyu"
+  user: ""
+  password: ""
   api_key: ""     # https://www.last.fm/api/account/create
   api_secret: ""
-  # url: "https://ws.audioscrobbler.com/2.0/?format=json"   # any last.fm compatible service
+
+# own open-fm or any last.fm compatible service (works at the same time as last.fm)
+openfm:
+  url: ""         # e.g. https://fm.example.com/2.0/?format=json
+  user: ""
+  password: ""    # API token from the open-fm profile
