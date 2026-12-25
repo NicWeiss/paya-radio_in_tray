@@ -69,8 +69,19 @@ class LastFM:
             self.session_key = session.get("key", "")
 
             print(f"[{self.name}] Auth is success")
-        else:
-            print(f"[{self.name}] Auth is failed {response.text}")
+            return
+
+        print(f"[{self.name}] Auth is failed {response.text}")
+
+        # wrong user or password: the next attempts are useless (and can lock
+        # the account), the service is turned off until the restart
+        try:
+            error = response.json().get("error")
+        except ValueError:
+            error = None
+        if error == 4:
+            self.enabled = False
+            print(f"[{self.name}] Disabled: wrong user or password, fix config.yaml and restart")
 
     @staticmethod
     def _field(item, name):
@@ -112,6 +123,12 @@ class LastFM:
 
     def _send(self, track, method, done_message, fail_message):
         """Sends the track; on a failure the session is renewed and the request repeated once."""
+        if not self.session_key:
+            self.get_session()
+        if not self.enabled or not self.session_key:
+            print(f"[{self.name}] {fail_message}: no session")
+            return
+
         for is_retry in (False, True):
             try:
                 response = self.request(data=self._build_data_by_track(track, method))
@@ -128,6 +145,9 @@ class LastFM:
                 return
 
             self.get_session()
+            if not self.enabled or not self.session_key:
+                print(f"[{self.name}] {fail_message}: no session")
+                return
 
     def scrobble_track(self, track):
         if self.enabled:
