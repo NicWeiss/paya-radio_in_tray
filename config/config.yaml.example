@@ -16,3 +16,6 @@ backend:
 lastfm:
   user: "qwe"
   password: "tyu"
+  api_key: ""     # https://www.last.fm/api/account/create
+  api_secret: ""
+  # url: "https://ws.audioscrobbler.com/2.0/?format=json"   # any last.fm compatible service

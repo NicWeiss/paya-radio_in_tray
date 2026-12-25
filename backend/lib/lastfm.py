@@ -6,11 +6,18 @@ import requests
 
 class LastFM:
     def __init__(self, config):
-        self.config = config.get("lastfm", {})
-        self.lastfm_url = "https://ws.audioscrobbler.com/2.0/?format=json"
-        self.ap_k = "d3a02eb9087ec95b0a34f448cd8c0edd"
-        self.ap_s = "b50f953cab42e6164cf2bc7d319d8dd2"
+        self.config = config.get("lastfm") or {}
+        # any last.fm compatible service, e.g. https://fm.nic-weiss.tech/2.0/?format=json
+        self.lastfm_url = self.config.get("url") or "https://ws.audioscrobbler.com/2.0/?format=json"
+        self.ap_k = self.config.get("api_key") or ""
+        self.ap_s = self.config.get("api_secret") or ""
         self.session_key = ""
+
+        # without the keys or the user the scrobbling is turned off
+        self.enabled = bool(self.ap_k and self.ap_s and self.config.get("user"))
+        if not self.enabled:
+            print("[LastFM] Disabled: set lastfm.user, password, api_key and api_secret in config.yaml")
+            return
 
         self.get_session()
 
@@ -58,11 +65,15 @@ class LastFM:
         }
 
     def scrobble_track(self, track, is_retry: bool = False):
+        if not self.enabled:
+            return
+
         response = self.request(data=self._build_data_by_track(track, "track.scrobble"))
 
         if response.status_code != 200 and not is_retry:
             self.get_session()
             self.scrobble_track(track, is_retry=True)
+            return
 
         if response.status_code != 200 and is_retry:
             print(f"[LastFM] Failed to scrobble track: {response.text}")
@@ -71,11 +82,15 @@ class LastFM:
         print(f"[LastFM] Track '{track['title']}' is scrobbled")
 
     def notify_about_playing_track(self, track, is_retry: bool = False):
+        if not self.enabled:
+            return
+
         response = self.request(data=self._build_data_by_track(track, "track.updateNowPlaying"))
 
         if response.status_code != 200 and not is_retry:
             self.get_session()
-            self.scrobble_track(track, is_retry=True)
+            self.notify_about_playing_track(track, is_retry=True)
+            return
 
         if response.status_code != 200 and is_retry:
             print(f"[LastFM] Failed to set playing track: {response.text}")
