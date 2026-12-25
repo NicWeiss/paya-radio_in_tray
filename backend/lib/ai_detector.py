@@ -1,36 +1,42 @@
 import os
 import gc
+import pickle
 import librosa
 import numpy as np
 from scipy import interpolate
 from backend.lib.track_diagnostic import run_diagnostics, commit
-from backend.lib.track_sinature_examples import KNOWN_SIGNATURES
+
+_MODEL_PATH = os.path.join(os.path.dirname(__file__), "models", "ai_detector_model.pkl")
+_MODEL_BUNDLE = None
+try:
+    with open(_MODEL_PATH, "rb") as _f:
+        _MODEL_BUNDLE = pickle.load(_f)
+except Exception:
+    _MODEL_BUNDLE = None
 
 
-def get_signature_vector(
-    d1,
-    d2,
-    contrast,
-    hnr,
-    rolloff_std,
-    flatness_mean,
-    peak_rms_ratio,
-    fakeprint_score,
-    hf_cutoff,
-):
-    return np.array(
-        [
-            float(d1 / 20.0),
-            float(d2 / 5.0),
-            float((contrast - 20.0) / 5.0),
-            float(hnr / 10.0),
-            float(rolloff_std / 1500.0),
-            float(flatness_mean / 0.05),
-            float(peak_rms_ratio / 5.0),
-            float(fakeprint_score / 0.15),
-            float(min(hf_cutoff, 2000.0) / 1000.0),
-        ]
-    )
+def get_ml_probability(feature_values):
+    """Оценка вероятности ИИ-генерации обученным классификатором (RandomForest).
+
+    Обучен на 777 живых и 31 ИИ-треке (см. backend/lib/models/ai_detector_model.pkl).
+    Заменяет прежний механизм KNOWN_SIGNATURES (память конкретных треков через kNN),
+    который переобучался на тестовой выборке и не обобщался на новые ИИ-треки.
+    """
+    if _MODEL_BUNDLE is None:
+        return None
+
+    features = _MODEL_BUNDLE["features"]
+    log_features = set(_MODEL_BUNDLE["log_features"])
+    vec = []
+    for name in features:
+        value = feature_values[name]
+        if name in log_features:
+            value = np.log1p(max(value, 0.0))
+        vec.append(value)
+
+    vec = _MODEL_BUNDLE["scaler"].transform([vec])
+    proba = _MODEL_BUNDLE["clf"].predict_proba(vec)[0][1]
+    return float(proba)
 
 
 def lower_hull(x, area=10):
@@ -54,10 +60,10 @@ def lower_hull(x, area=10):
     return np.array(idx), np.array(hull)
 
 
-def extract_fourier_artifacts(file_path):
+def extract_fourier_artifacts(file_path, offset=30):
     try:
         y_hr, sr_hr = librosa.load(
-            file_path, sr=44100, offset=30, duration=20, mono=True
+            file_path, sr=44100, offset=offset, duration=20, mono=True
         )
     except Exception:
         return 0.0, 0.0
@@ -104,9 +110,9 @@ def extract_fourier_artifacts(file_path):
     return hf_cutoff, fakeprint_score
 
 
-def extract_features(file_path):
+def extract_features(file_path, offset=30):
     try:
-        y, sr = librosa.load(file_path, sr=22050, offset=30, duration=20, mono=True)
+        y, sr = librosa.load(file_path, sr=22050, offset=offset, duration=20, mono=True)
     except Exception:
         return None
 
@@ -651,46 +657,51 @@ def detect_ai_music(file_path, track_name=None):
                     f"Fakeprint: Подозрительно гладкий ВЧ-остаток (mean={fakeprint_score:.3f}) (+{penalty}%)"
                 )
 
-    if KNOWN_SIGNATURES:
-        track_vec = get_signature_vector(
-            d1,
-            d2,
-            contrast,
-            hnr,
-            rolloff_std,
-            flatness_mean,
-            peak_rms_ratio,
-            fakeprint_score,
-            hf_cutoff,
-        )
-
-        min_human_dist = float("inf")
-        for sig in KNOWN_SIGNATURES.get("human", []):
-            dist = float(np.linalg.norm(track_vec - np.array(sig["vector"])))
-            if dist < min_human_dist:
-                min_human_dist = dist
-
-        min_ai_dist = float("inf")
-        for sig in KNOWN_SIGNATURES.get("ai", []):
-            dist = float(np.linalg.norm(track_vec - np.array(sig["vector"])))
-            if dist < min_ai_dist:
-                min_ai_dist = dist
-
-        if min_human_dist < 0.6 and min_human_dist < min_ai_dist * 0.7:
-            penalty = 25
-            ai_percentage -= penalty
-            reasons.append(
-                f"Сигнатура: Близость к живому профилю (dist={min_human_dist:.2f}) (-{penalty}%)"
-            )
-        elif min_ai_dist < 0.6 and min_ai_dist < min_human_dist * 0.7:
-            penalty = 25
-            ai_percentage += penalty
-            reasons.append(
-                f"Сигнатура: Близость к ИИ профилю (dist={min_ai_dist:.2f}) (+{penalty}%)"
-            )
-
     ai_percentage = max(0, min(100, ai_percentage))
-    is_ai = ai_percentage >= 60
+
+    # --- СМЕШИВАНИЕ С ОБУЧЕННОЙ МОДЕЛЬЮ ---
+    # ai_percentage выше - эвристический скоринг (высокая точность, но пропускает
+    # много ИИ-треков). ml_proba - RandomForest, обученный на 777 живых и 31 ИИ
+    # треке (backend/lib/models/ai_detector_model.pkl), который ловит паттерны,
+    # не описанные вручную. Взвешенная сумма даёт заметно более высокий recall
+    # при сравнимой точности (см. историю обучения модели).
+    ml_proba = get_ml_probability(
+        {
+            "d1": d1,
+            "d2": d2,
+            "contrast": contrast,
+            "hnr": hnr,
+            "rolloff_std": rolloff_std,
+            "roll_m": roll_m,
+            "cent_m": cent_m,
+            "flatness_mean": flatness_mean,
+            "roll_50_m": roll_50_m,
+            "slope": slope,
+            "flux_m": flux_m,
+            "sub_bass_ratio": sub_bass_ratio,
+            "peak_rms_ratio": peak_rms_ratio,
+            "hf_ratio": hf_ratio,
+            "hf_cutoff": hf_cutoff,
+            "fakeprint_score": fakeprint_score,
+        }
+    )
+
+    if ml_proba is not None:
+        blend_weight_rule = _MODEL_BUNDLE.get("blend_weight_rule", 0.5)
+        threshold = _MODEL_BUNDLE.get("threshold", 52)
+        final_score = blend_weight_rule * ai_percentage + (1 - blend_weight_rule) * (
+            ml_proba * 100
+        )
+        reasons.append(
+            f"Модель: RandomForest-вероятность ИИ = {ml_proba * 100:.0f}% "
+            f"(смешано с эвристикой {blend_weight_rule:.0%}/{1 - blend_weight_rule:.0%})"
+        )
+    else:
+        final_score = ai_percentage
+        threshold = 60
+
+    final_score = max(0, min(100, final_score))
+    is_ai = final_score >= threshold
     verdict_str = "🤖 ИИ-ГЕНЕРАЦИЯ" if is_ai else "🧑 ЧЕЛОВЕК"
 
     output = f"🎵 Трек: {track_name}\n"
@@ -698,7 +709,7 @@ def detect_ai_music(file_path, track_name=None):
     output += (
         f"   ├─ Fakeprint STD: {fakeprint_score:.4f} | HF Cutoff: {hf_cutoff:.1f}\n"
     )
-    output += f"   ⚡ ИНДЕКС ИИ: {ai_percentage}%\n"
+    output += f"   ⚡ ЭВРИСТИКА: {ai_percentage}% | ИТОГОВЫЙ ИНДЕКС ИИ: {final_score:.0f}%\n"
     if reasons:
         output += f"   📜 Лог проверок: {'; '.join(reasons)}\n"
     output += f"   👉 ВЕРДИКТ: {verdict_str}\n"
