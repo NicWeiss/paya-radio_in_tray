@@ -54,8 +54,24 @@ class LastFM:
         else:
             print(f"[LastFM] Auth is failed {response.text}")
 
+    @staticmethod
+    def _field(item, name):
+        try:
+            return item[name]
+        except (KeyError, TypeError, IndexError):
+            return getattr(item, name, None)
+
+    def _cover_url(self, track):
+        """Cover of the album: avatars.yandex.net/.../%% -> https://.../400x400"""
+        albums = self._field(track, 'albums') or []
+        cover = (albums and self._field(albums[0], 'cover_uri')) or self._field(track, 'cover_uri')
+        if not cover:
+            return ""
+
+        return "https://" + cover.replace("%%", "400x400")
+
     def _build_data_by_track(self, track, method):
-        return {
+        data = {
             "method": method,
             "artist": track['artists'][0]['name'],
             "track": track['title'],
@@ -63,6 +79,18 @@ class LastFM:
             "album": track['albums'][0]['title'],
             "sk": self.session_key,
         }
+
+        duration_ms = self._field(track, 'duration_ms')
+        if duration_ms:
+            data["duration"] = str(int(duration_ms) // 1000)
+
+        # albumArt is an extension of open-fm, last.fm itself does not know it
+        if "ws.audioscrobbler.com" not in self.lastfm_url:
+            cover = self._cover_url(track)
+            if cover:
+                data["albumArt"] = cover
+
+        return data
 
     def scrobble_track(self, track, is_retry: bool = False):
         if not self.enabled:
